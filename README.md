@@ -10,7 +10,7 @@ git clone git@gitlab.com:cfinan/bash-helpers.git
 Then add `bash-helpers` to your `$PATH` in your `~/.bashrc` or `~/.bash_profile`, i.e.
 
 ```
-PATH="/path/to/bash-helpers/:${PATH}"
+PATH="/path/to/bash-helpers/lib:${PATH}"
 export PATH
 ```
 
