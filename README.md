@@ -14,4 +14,4 @@ PATH="/path/to/bash-helpers/lib:${PATH}"
 export PATH
 ```
 
-Another project that I find really handy in bash scripts is [`shflags`](https://github.com/kward/shflags) so if you are not familiar with it is well worth checking out.
+Currently there is no real documentation other than docstrings within the source code, these should enable ou to use them effectively. I will gradually sort that out. Another project that I find really handy in bash scripts is [`shflags`](https://github.com/kward/shflags) so if you are not familiar with it is well worth checking out.
