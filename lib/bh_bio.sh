@@ -78,3 +78,34 @@ vcf_header_strip() {
     done
     "$@"
 }
+
+
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+# This strips the full VCF header before a piped call, including the `#CHROM`
+# row (sample header) the remainder of the vcf file is output to the command.
+# So the command below will output the first 10 variants from the vcf file no
+# matter how long the vcf header is. Note there is no pipe between
+# `vcf_header_pass` and `head`:
+# `zcat vcf_file.vcf.gz | vcf_header_pass head -n10`
+#
+# # Globals:
+#   None
+# Arguments:
+#   $@: A command call with arguments
+# Outputs:
+#   header: The sample header
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+vcf_header_full_strip() {
+    while true; do
+	      IFS= read -r header
+
+	      if [[ "$header" =~ ^## ]]; then
+	          continue
+	      elif [[ "$header" =~ ^#CHROM ]]; then
+	          break
+	      else
+	          echo "not a vcf!" 1>&2
+	      fi
+    done
+    "$@"
+}
