@@ -159,7 +159,7 @@ set_sort_args() {
         SORT_ARGS+=('--parallel' "$FLAGS_parallel")
     fi
 
-    if [[ ! -z "$FLAGS_buffer_size" ]]; then
+    if [[ ! -z "$FLAGS_buffer_size" ]] && [[ "$FLAGS_buffer_size" -gt 0 ]]; then
         SORT_ARGS+=('-S' "$FLAGS_buffer_size")
     fi
 
