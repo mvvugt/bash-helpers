@@ -36,20 +36,14 @@
 #          always end up where we started.
 # @@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@ #
 
-# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-find_tmp() {
-    local test_file="$(mktemp)"
-    local tmp_dir="$(dirname "$test_file")"
-    rm "$test_file"
-    echo "$tmp_dir"
-}
+. bh_utils.sh
 
 # Functions common to all bash helper scripts. source in from helper script
 START=$(date)
 START_SECONDS=$(date '+%s')
 
 # 1 is False 0 is True as per shflags
-VERBOSE=1
+# VERBOSE=1
 if [[ ! -z "$FLAGS_verbose" ]] && [[ "$FLAGS_verbose" -eq 0 ]]; then
     VERBOSE=0
 fi
@@ -64,6 +58,14 @@ TEMPFILES=("")
 REMOVE_WD=0
 
 # Find out where temp is
+if [[ ! -z "$FLAGS_tmp_dir" ]]; then
+    check_dir_writable "$FLAGS_tmp_dir"
+
+    if [[ $? -eq 1 ]]; then
+        exit 1
+    fi
+    TMPDIR="$FLAGS_tmp_dir"
+fi
 
 # Setup a working temp working directory
 if [[ -z "$TMPDIR" ]]; then
@@ -79,37 +81,44 @@ RUN_DIR="$PWD"
 
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-body() {
-    IFS= read -r header
-    printf '%s\n' "$header"
-    "$@"
-}
-
+# Set the location of info messages to STDERR instead of STDOUT. There is
+# probably a better more bash like way of doing this but this will do for now.
+#
+# Globals:
+#   VERBOSE_TO_STDERR
+# Arguments:
+#   None
+# Outputs:
+#  None, but will set VERBOSE_TO_STDERR to 1 (True)
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-strip() {
-    IFS= read -r header
-    "$@"
+set_verbose_stderr() {
+    VERBOSE_TO_STDERR=1
 }
 
-# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-error_msg() {
-    # Output an error message
-    local msg="[error] ""$1"
 
-    # We output to STDERR and STDOUT
-    echo "$msg" 1>&2
-}
+# # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+# error_msg() {
+#     # Output an error message
+#     local msg="[error] ""$1"
 
-# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-info_msg() {
-    if [[ $VERBOSE -eq 0 ]]; then
-        # Output an error message
-        local msg="[info] ""$1"
+#     # We output to STDERR and STDOUT
+#     echo "$msg" 1>&2
+# }
 
-        # We output to STDOUT
-        echo "$msg"
-    fi
-}
+# # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+# info_msg() {
+#     if [[ $VERBOSE -eq 0 ]]; then
+#         # Output an error message
+#         local msg="[info] ""$1"
+
+#         if [[ $VERBOSE_TO_STDERR -eq 0 ]]; then
+#             # We output to STDOUT
+#             echo "$msg"
+#         else
+#             echo "$msg" 1>&2
+#         fi
+#     fi
+# }
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 calc_run_time() {
@@ -131,10 +140,18 @@ calc_run_time() {
 echo_prog_name() {
     local prog_path=$1
 
-    # The program name
     if [[ $VERBOSE -eq 0 ]]; then
-        echo "=== "$(basename $prog_path)" ==="
+        # Output an error message
+        local msg="=== "$(basename $prog_path)" ==="
+
+        if [[ $VERBOSE_TO_STDERR -eq 0 ]]; then
+            # We output to STDERR
+            echo "$msg" 1>&2
+        else
+            echo "$msg"
+        fi
     fi
+
     info_msg "started at $START"
 }
 
@@ -196,7 +213,7 @@ rmtemp_files() {
 }
 
 # Also, don't forget set -x if you want to debug
-set -Euo pipefail
+set -Euoe pipefail
 
 # If the script works, the function will be called and all the tmp files
 # removed
