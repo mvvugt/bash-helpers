@@ -454,3 +454,12 @@ check_positive() {
 
     return 0
 }
+
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+make_delimited_str() {
+    local delimiter="$1"
+    shift
+    local args=("$@")
+    echo "${args[@]}" | tr ' ' "$delimiter"
+}
+
