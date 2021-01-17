@@ -14,6 +14,19 @@ VCF_FILTER=7
 VCF_INFO=8
 VCF_FORMAT=9
 
+HUMAN_AUTOSOMES=(
+    1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22
+)
+
+HUMAN_SEX_CHROMOSOMES=(
+    X Y
+)
+
+HUMAN_EXTRA_CHROMOSOMES=(
+    MT
+)
+
+
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 # This passes the VCF header over a piped call but it is still output to
 # STDOUT the other side
@@ -108,4 +121,38 @@ vcf_header_full_strip() {
 	      fi
     done
     "$@"
+}
+
+
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+# Make sure the chromosome string input is valid. This is designed to process
+# chromosome names from the command line given as a comma separated string and
+# validate them against a set of valid chromosome names. This requires
+# bh_utls.sh to be sourced in.
+#
+# Globals Required:
+#   An array called CHR_NAMES with the valid chromosomes
+# Arguments:
+#   $1: A comma separated string of chromosomes passed by the user
+# Globals Set:
+#   An array called process_chrs with the validated chromosomes
+# Returns:
+#   1 if the chromosomes could not be validated and 0 if they can
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+check_chr_names() {
+    local chr_name_str="$1"
+
+    if [[ "$chr_name_str" == "" ]] || [[ "$chr_name_str" =~ ^\s+$ ]]; then
+        process_chrs="${CHR_NAMES[@]}"
+    else
+        process_chrs=($(echo "$chr_name_str" | tr ',' ' '))
+        for i in "${process_chrs[@]}"; do
+            idx=$(get_index_zero "$i" "${CHR_NAMES[@]}")
+
+            if [[ $idx -eq -1 ]]; then
+                error_msg "unknown chromosome: $i"
+                error_exit "$LINENO"
+            fi
+        done
+    fi
 }
