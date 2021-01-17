@@ -26,6 +26,21 @@ HUMAN_EXTRA_CHROMOSOMES=(
     MT
 )
 
+VCF_BASE_HEADER=(
+    "#CHROM"
+    "POS"
+    "ID"
+    "REF"
+    "ALT"
+    "QUAL"
+    "FILTER"
+    "INFO"
+)
+
+VCF_SAMPLE_HEADER=(
+    ${VCF_BASE_HEADER[@]}
+    "FORMAT"
+)
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 # This passes the VCF header over a piped call but it is still output to
@@ -143,7 +158,7 @@ check_chr_names() {
     local chr_name_str="$1"
 
     if [[ "$chr_name_str" == "" ]] || [[ "$chr_name_str" =~ ^\s+$ ]]; then
-        process_chrs="${CHR_NAMES[@]}"
+        process_chrs=("${CHR_NAMES[@]}")
     else
         process_chrs=($(echo "$chr_name_str" | tr ',' ' '))
         for i in "${process_chrs[@]}"; do
