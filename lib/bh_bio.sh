@@ -42,6 +42,127 @@ VCF_SAMPLE_HEADER=(
     "FORMAT"
 )
 
+
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+# set a global array (bcf_out_args) containing the bcftools output arguments
+# based on what has been input
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+bcftools_out_args() {
+    local output="$1"
+    local output_type="$2"
+    local use_tmp="${3:-1}"
+
+    bcf_out_args=()
+    if [[ "$output" != '-' ]]; then
+        local output="$(readlink -f "$output")"
+        check_file_writable "$output" \
+                            "can't write to bcftools output file location"
+
+        if [[ "$use_tmp" != "1" ]]; then
+            check_file_writable "$use_tmp"
+            bcf_out_args+=(-o "$tmp_out")
+        else
+            bcf_out_args+=(-o "$output")
+        fi
+    fi
+
+    if [[ "$output_type" =~ ^[zuvb]$ ]]; then
+        bcf_out_args+=(-O "$output_type")
+    else
+        error_msg "unknown bcftools output type: $output_type"
+        return 1
+    fi
+    return 0
+}
+
+
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+# set a global array (bcf_sort_args) containing the bcftools output arguments
+# based on what has been input
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+bcftools_sort_args() {
+    local tmpdir="$1"
+    local sortmem="${2:-0}"
+
+    bcf_sort_args=()
+    if [[ "$sortmem" -ne 0 ]]; then
+        bcf_sort_args+=(-m "$sortmem")
+    fi
+
+    # The tmpdir should always be supplied so we check that it is writable
+    check_dir_writable "$tmpdir" "bcftools tmp not writable"
+
+    # Now as a safety feature we create a subdir in the temp dir for bcftools
+    # to use as it does not seem to guarentee unique tmpfile names
+    # (when merging)
+    local bcftools_temp="$(mktemp -d -p"$tmpdir")"
+    bcf_sort_args+=(-T "$bcftools_temp")
+}
+
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+has_fasta_index() {
+    local infile="$1"
+
+    if [[ ! -e "$infile".fai ]]; then
+        error_msg "no .fai file found"
+        return 1
+    elif [[ ! -e "$infile".gzi ]]; then
+        error_msg "no .gzi file found"
+        return 1
+    fi
+    return 0
+}
+
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+# Generate a file containing a VCF header derived from the input file header
+# but with the contigs placed in natural sort order. This requires the VCF to
+# be tabix indexed. If it is not a tabix index will be created in TMPDIR and
+# used to derive the chromosomes
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+make_str_sort_header() {
+    local invcf="$1"
+    local out_header="$2"
+    local reference_genome="${3:-""}"
+
+    # If a reference genome file has been provided, we use the contigs
+    # listed in that to build the new header around
+    local chroms=()
+    if [[ -e "$reference_genome" ]]; then
+        has_fasta_index "$reference_genome"
+        local chroms=($(cut -f1 "$reference_genome".fai | sort -u))
+    elif [[ -e "$invcf".tbi ]]; then
+        local chroms=($(tabix --list-chroms "$invcf" | sort))
+    else
+        # The fall back is a direct extraction from the VCF file
+        local chroms=(
+            # All the chromosomes, unique in natural sort order
+            $(zcat "$invcf" | cut -f1 | sort -u | grep -v -P "^#" | sort)
+        )
+    fi
+    contig_out=1
+    bcftools view -h "$invcf" | while IFS= read -r line
+    do
+        if [[ contig_out -eq 1 ]] && [[ "$line" =~ ^##contig ]]; then
+            # output the contigs
+            for i in "${chroms[@]}"; do
+                echo "##contig=<ID=${i}>" >> "$out_header"
+            done
+            contig_out=0
+            continue
+        elif [[ contig_out -eq 1 ]] && [[ "$line" =~ ^##INFO ]]; then
+            # output the contigs
+            for i in "${chroms[@]}"; do
+                echo "##contig=<ID=${i}>" >> "$out_header"
+            done
+            contig_out=0
+        elif [[ "$line" =~ ^##contig ]]; then
+            continue
+        fi
+        echo "$line" >> "$out_header"
+    done
+}
+
+
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 # This passes the VCF header over a piped call but it is still output to
 # STDOUT the other side
