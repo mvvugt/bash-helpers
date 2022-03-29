@@ -33,7 +33,7 @@ find_tmp() {
     local test_file="$(mktemp)"
     local tmp_dir="$(dirname "$test_file")"
     rm "$test_file"
-    echo "$tmp_dir"
+    echo "$tmp_dir"/
 }
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -228,7 +228,8 @@ set_sort_args() {
     fi
 
     if [[ -d "$FLAGS_tmp_dir" ]]; then
-        SORT_ARGS+=('-T' "$FLAGS_tmp_dir")
+        FLAGS_tmp_dir="${FLAGS_tmp_dir%/}"
+        SORT_ARGS+=('-T' "$FLAGS_tmp_dir"/)
     else
         # Initialise to system /tmp to prevent set -u killing the
         # empty array
