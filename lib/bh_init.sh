@@ -53,6 +53,11 @@ fi
 # exitting cleanly or with an error. The "" is to stop unbound errors
 TEMPFILES=("")
 
+# Files that should be moved should go into these two arrays. This will then be
+# moved to their final location on exit.
+MOVE_FROM=()
+MOVE_TO=()
+
 # This ensures that the working directory that s created is removed upon exit
 # If this is set to 1 then it will not happen
 REMOVE_WD=0
@@ -157,6 +162,49 @@ echo_prog_name() {
 
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+move_files() {
+    # Move the required temp files to their final location
+    local iter=0
+    if [[ "${#MOVE_FROM[@]}" -gt 0 ]]; then
+        for i in "${MOVE_FROM[@]}"; do
+	          if [[ -e "$i" ]]; then
+	              info_msg "moving $i to ${MOVE_TO[$iter]}"
+	              move_single_file "$i" "${MOVE_TO[$iter]}"
+	          else
+	              error_msg "unable to move: could not find '${i}'"
+	          fi
+            iter=$((iter + 1))
+        done
+    fi
+}
+
+
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+move_single_file() {
+    # Move the required temp files to their final location
+    local from="$1"
+    local to="$2"
+
+    # Take the checksum of from
+    from_md5=$(md5sum "$from" | awk '{print $1}')
+
+    # Now move the file to i's final location
+    mv "$from" "$to"
+
+    # Take the md5 of to
+    to_md5=$(md5sum "$to" | awk '{print $1}')
+
+    if [[ "$from_md5" != "$to_md5" ]]; then
+	      error_msg "after moving: ${from_md5} != ${to_md5}"
+	      rm "$to"
+    else
+	      info_msg "md5 ${from}: ${from_md5}"
+	      info_msg "md5 ${to}: ${to_md5}"
+    fi
+}
+
+
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 error_exit() {
     # Called if we exit with an error, takes the line number of where the error
     # took place
@@ -179,6 +227,9 @@ clean_exit() {
     # Only run the exit cleanup if we have exited cleanly, this condition has
     # been added as the EXIT trap is fireing when it is erroring out
     if [[ $? -eq 0 ]]; then
+	      # Move any files that need moving
+	      move_files
+
 	      # Called if we exit cleanly
 	      rmtemp_files
 
