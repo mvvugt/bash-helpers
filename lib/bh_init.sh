@@ -125,6 +125,7 @@ calc_run_time() {
     fi
 }
 
+
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 echo_prog_name() {
     local prog_path=$1
@@ -247,13 +248,39 @@ rmtemp_files() {
     done
 }
 
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+set_run_env() {
+    # Also, don't forget set -x if you want to debug
+    set -Euoe pipefail
+
+    # If the script works, the function will be called and all the tmp files
+    # removed
+    trap 'clean_exit' EXIT
+
+    # If any command fail, or cntrl+C, then the exit function will be
+    # called.
+    trap 'error_exit $LINENO' SIGINT ERR SIGTERM
+}
+
+
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+unset_run_env() {
+    # Make sure all the set options are turned off
+    set +Euoe pipefail
+
+    # Now clear the traps that have been set
+    trap - EXIT SIGINT ERR SIGTERM
+}
+
+
+set_run_env
 # Also, don't forget set -x if you want to debug
-set -Euoe pipefail
+# set -Euoe pipefail
 
 # If the script works, the function will be called and all the tmp files
 # removed
-trap 'clean_exit' EXIT
+# trap 'clean_exit' EXIT
 
 # If any command fail, or cntrl+C, then the exit function will be
 # called.
-trap 'error_exit $LINENO' SIGINT ERR SIGTERM
+# trap 'error_exit $LINENO' SIGINT ERR SIGTERM
