@@ -75,9 +75,17 @@ fi
 # Setup a working temp working directory
 if [[ -z "$TMPDIR" ]]; then
     TMPDIR="$(find_tmp)"
-    WORKING_DIR=$(mktemp -d)
-else
+fi
+
+if [[ -z "$TEMPLATE" ]]; then
     WORKING_DIR=$(mktemp -d -p"$TMPDIR")
+else
+    WORKING_DIR=$(mktemp -d -p"$TMPDIR" "$TEMPLATE")
+fi
+
+if [[ $? -ne 0 ]]; then
+    error_msg "problem creating working directory"
+    exit 1
 fi
 
 # Make a note of the directory the script is running in. We cd back into this
