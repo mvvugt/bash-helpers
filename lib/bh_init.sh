@@ -109,30 +109,6 @@ set_verbose_stderr() {
 }
 
 
-# # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-# error_msg() {
-#     # Output an error message
-#     local msg="[error] ""$1"
-
-#     # We output to STDERR and STDOUT
-#     echo "$msg" 1>&2
-# }
-
-# # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-# info_msg() {
-#     if [[ $VERBOSE -eq 0 ]]; then
-#         # Output an error message
-#         local msg="[info] ""$1"
-
-#         if [[ $VERBOSE_TO_STDERR -eq 0 ]]; then
-#             # We output to STDOUT
-#             echo "$msg"
-#         else
-#             echo "$msg" 1>&2
-#         fi
-#     fi
-# }
-
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 calc_run_time() {
     local start_seconds="$1"
