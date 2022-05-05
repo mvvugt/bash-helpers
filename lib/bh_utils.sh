@@ -314,6 +314,31 @@ check_positional_args() {
 
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+# Check that the number of positional arguments is at least certain number.
+#
+# Globals:
+#   None
+# Arguments:
+#   $1: Number of expected arguments (integer)
+#   $@: An array of positional command line arguments
+# Returns:
+#   error_state: 1 if the positionals do not match 0 if they do. This will be
+#                captured by $? and fire an error trap if 1
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+check_at_least_positional_args() {
+    local at_least="$1"
+    shift
+    local args=("$@")
+
+    if [[ ${#args[@]} -lt $at_least ]]; then
+        error_msg "positional args expected at least '$at_least' got '${#args[@]}'"
+        return 1
+    fi
+    return 0
+}
+
+
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 # Check that the given file is readable. If not an error message is issued
 #
 # Globals:
