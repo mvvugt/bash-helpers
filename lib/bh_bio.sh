@@ -292,3 +292,49 @@ check_chr_names() {
         done
     fi
 }
+
+
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+# Get the sample identifiers from a BGEN file. This is suprisingly tricky to do
+# and involves using bgenix to output a VCF and bcftools to get the sample row.
+# So the bgen file needs to be bgenix indexed, i.e. it needs a .bgi file with
+# the same base name and bgenix, sqlite3 and bcftools need to be in your path.
+#
+# Arguments:
+#   $1: The bash to an indexed BGEN file.
+# Globals Set:
+#   An array called process_chrs with the validated chromosomes.
+# Returns:
+#   1 if the vcf conversion does not have the correct header.
+# Outputs:
+#   This will echo back the sample IDs that have been extracted from the bgen
+#   file, in the order they have been extracted.
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+get_bgen_samples() {
+    local bgen_file="$1"
+    local bgi_file="$bgen_file".bgi
+
+    # Get a snp that we will query for all the samples
+    local search_snp=$(sqlite3 "$bgi_file" "select rsid from variant limit 1")
+
+    # Here is what is going on here:
+    # 1. Use the search SNP to output a single row of genotypes (with sample
+    #    IDs) in VCF format.
+    # 2. Then extract the sample line from the VCF header
+    # 3. Substitute the tabs in the VCF sampl line for newlines
+    # 4. Then remove the first 9 columns from the sample header (the
+    #    non-sample columns)
+    # 5. Output the sample IDs with their position in the sample header
+    # 6. Sort the file on the sample ID
+    vcf_header=($(bgenix -g "$bgen_file" -incl-rsids "$search_snp" -vcf 2>/dev/null |
+                      bcftools view -h |
+                      tail -n1))
+    lead_cols=(${vcf_header[@]:0:9})
+    if [[ ${lead_cols[0]} != "#CHROM" ]] || [[ ${lead_cols[-1]} != "FORMAT" ]]; then
+        error_msg "bad vcf export: $bgen_file"
+        return 1
+    fi
+
+    # Echo out the sample sections from the header
+    echo ${vcf_header[@]:9}
+}
