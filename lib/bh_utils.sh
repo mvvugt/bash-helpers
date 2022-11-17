@@ -481,6 +481,7 @@ check_positive() {
     return 0
 }
 
+
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 make_delimited_str() {
     local delimiter="$1"
@@ -488,4 +489,3 @@ make_delimited_str() {
     local args=("$@")
     echo "${args[@]}" | tr ' ' "$delimiter"
 }
-
