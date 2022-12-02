@@ -209,9 +209,12 @@ error_exit() {
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 clean_exit() {
+    # capture the last exit code so we can pass it through.
+    local last_exit=$?
+
     # Only run the exit cleanup if we have exited cleanly, this condition has
     # been added as the EXIT trap is fireing when it is erroring out
-    if [[ $? -eq 0 ]]; then
+    if [[ $last_exit -eq 0 ]]; then
 	      # Move any files that need moving
 	      move_files
 
@@ -224,7 +227,7 @@ clean_exit() {
     fi
 
     cd "$RUN_DIR"
-    exit $?
+    exit $last_exit
 }
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -251,11 +254,12 @@ rmtemp_files() {
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 set_run_env() {
     # Also, don't forget set -x if you want to debug
-    set -Euoe pipefail
+    set -Eeuo pipefail
 
     # If the script works, the function will be called and all the tmp files
     # removed
     trap 'clean_exit' EXIT
+
 
     # If any command fail, or cntrl+C, then the exit function will be
     # called.
@@ -266,7 +270,7 @@ set_run_env() {
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 unset_run_env() {
     # Make sure all the set options are turned off
-    set +Euoe pipefail
+    set +Eeuo pipefail
 
     # Now clear the traps that have been set
     trap - EXIT SIGINT ERR SIGTERM
@@ -275,7 +279,7 @@ unset_run_env() {
 
 set_run_env
 # Also, don't forget set -x if you want to debug
-# set -Euoe pipefail
+# set -Eeuo pipefail
 
 # If the script works, the function will be called and all the tmp files
 # removed
