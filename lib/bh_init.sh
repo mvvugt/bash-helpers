@@ -30,10 +30,10 @@
 #             it is not necessary to add them to this (unless REMOVE_WD=0 and #
 #             you want a single file within it removed). To add files to      #
 #             TEMPFILES use TEMPFILES+=(<filename>)                           #
-# RUNDIR - This stored the current directory at the time bh_init was sourced  #
-#          in, when exiting we will cd to this value automatically so that    #
-#          even if the directory has changed during execution then we will    #
-#          always end up where we started.
+# RUN_DIR - This stored the current directory at the time bh_init was sourced #
+#           in, when exiting we will cd to this value automatically so that   #
+#           even if the directory has changed during execution then we will   #
+#           always end up where we started.                                   #
 # @@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@ #
 
 . bh_utils.sh
@@ -58,7 +58,7 @@ TEMPFILES=("")
 MOVE_FROM=()
 MOVE_TO=()
 
-# This ensures that the working directory that s created is removed upon exit
+# This ensures that the working directory that is created is removed upon exit
 # If this is set to 1 then it will not happen
 REMOVE_WD=0
 

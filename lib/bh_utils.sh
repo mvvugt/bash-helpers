@@ -2,17 +2,34 @@
 # A set of functions that I find useful to have around when creating bash     #
 # scripts. Some of the functions required that bh_init.sh is called first,    #
 # these are indicated in their docstrings                                     #
+#                                                                             #
+# This should be called prior to calling set -u as it initialised variables   #
+# that may be empty.                                                          #
 # @@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@ #
 
+# Initialise verbosity
 if [[ -z $VERBOSE ]]; then
     VERBOSE=1
 fi
 
+# Should info messages to sent to STDERR, if not set then this is initialised
+# to no
 if [[ -z $VERBOSE_TO_STDERR ]]; then
     VERBOSE_TO_STDERR=1
 fi
 
 
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+# Strip the first row from a file and pass it through to the command
+# following the call to body.
+#
+# Globals:
+#   None
+# Arguments:
+#   The command call. For example to sort a file with a header line and keep
+#   the header at the top: 'cat <file> | body sort'
+# Outputs:
+#   Whatever the command outputs.
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 body() {
     IFS= read -r header
@@ -22,12 +39,34 @@ body() {
 
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+# Strip the first row from a file and pass the remainder of the file through to
+# the command following the call to strip.
+#
+# Globals:
+#   None
+# Arguments:
+#   The command call. For example to sort a file with a header line and remove
+#   the header at the header to prevent it being sorted:
+#   'cat <file> | strip sort'
+# Outputs:
+#   Whatever the command outputs, minus the file header.
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 strip() {
     IFS= read -r header
     "$@"
 }
 
 
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+# Locate the system tmp directory value. This works by creating a tmp file
+# with system defaults and finding the dirname.
+#
+# Globals:
+#   None
+# Arguments:
+#   None
+# Outputs:
+#   The system tmp directory location.
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 find_tmp() {
     local test_file="$(mktemp)"
@@ -41,7 +80,7 @@ find_tmp() {
 # is correctly initialised as set -e is often on. This function performs that
 # task. If it is not initialised then it is initialised to 1 (False). If
 # set -e is active this will temporarily switch it off before the VERBOSE
-# check and then reset the state after
+# check and then reset the state after.
 #
 # Globals:
 #   None
@@ -481,6 +520,17 @@ check_positive() {
     return 0
 }
 
+
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+# Turn a bash array into a delimited string.
+#
+# Globals:
+#   None
+# Arguments:
+#   $1: The delimiter to use on the string.
+#   $@: One or more arguments to make into a delimited string.
+# Returns:
+#   Nothing
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 make_delimited_str() {
     local delimiter="$1"
