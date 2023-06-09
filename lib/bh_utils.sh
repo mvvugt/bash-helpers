@@ -538,4 +538,3 @@ make_delimited_str() {
     local args=("$@")
     echo "${args[@]}" | tr ' ' "$delimiter"
 }
-
