@@ -189,6 +189,60 @@ def test_class_items_skips_private_and_callables() -> None:
 
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+# FILE LAYOUT
+
+
+def test_output_path_is_sibling_with_sh_extension() -> None:
+    """The bash file sits next to the module, same stem, .sh extension."""
+    py_file = Path("/p/config/my_consts.py")
+    assert gen.output_path(py_file) == Path("/p/config/my_consts.sh")
+
+
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+@pytest.mark.parametrize("name", ["consts.txt", "consts", "consts.sh"])
+def test_output_path_rejects_non_python_files(name: str) -> None:
+    """Only a .py file can be a constants module."""
+    with pytest.raises(ValueError, match=r"\.py"):
+        gen.output_path(Path("/p") / name)
+
+
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+@pytest.mark.parametrize(
+    ("stem", "expected"),
+    [
+        ("project_constants", "BH_LOADED_PROJECT_CONSTANTS"),
+        ("my-consts", "BH_LOADED_MY_CONSTS"),
+        ("2024 run", "BH_LOADED_2024_RUN"),
+    ],
+)
+def test_guard_name_from_stem(stem: str, expected: str) -> None:
+    """The guard variable is a valid bash name built from the file stem."""
+    assert gen.guard_name(stem) == expected
+
+
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+@pytest.mark.parametrize(
+    ("sh_dir", "expected"),
+    [
+        ("/proj/root/src", ".."),
+        ("/proj/root", "."),
+        ("/proj/root/config/sub", "../.."),
+    ],
+)
+def test_root_hops(sh_dir: str, expected: str) -> None:
+    """The relative path from the file's directory up to the root."""
+    assert gen.root_hops(Path(sh_dir), ROOT) == expected
+
+
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+@pytest.mark.parametrize("sh_dir", ["/proj/other/src", "/proj"])
+def test_root_hops_rejects_root_not_containing_file(sh_dir: str) -> None:
+    """The root must be the file's directory or one of its parents."""
+    with pytest.raises(ValueError, match="root"):
+        gen.root_hops(Path(sh_dir), ROOT)
+
+
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 # LOADING AND EXPORT LIST
 
 
@@ -196,8 +250,7 @@ def test_export_classes_reads_shell_export(
     make_project: Callable[..., Path],
 ) -> None:
     """SHELL_EXPORT is returned in its own order."""
-    root = make_project()
-    module = gen.load_module(root / "src" / "project_constants.py")
+    module = gen.load_module(make_project())
     names = [cls.__name__ for cls in gen.export_classes(module)]
     assert names == ["Paths", "Constants", "lower_case"]
 
@@ -216,8 +269,9 @@ def test_export_classes_rejects_bad_export_list(
     make_project: Callable[..., Path], export_line: str
 ) -> None:
     """A missing, empty or malformed SHELL_EXPORT raises ExportError."""
-    root = make_project(f"class A:\n    X = 1\n{export_line}\n")
-    module = gen.load_module(root / "src" / "project_constants.py")
+    module = gen.load_module(
+        make_project(f"class A:\n    X = 1\n{export_line}\n")
+    )
     with pytest.raises(gen.ExportError, match="SHELL_EXPORT"):
         gen.export_classes(module)
 
@@ -226,34 +280,70 @@ def test_export_classes_rejects_bad_export_list(
 def test_load_module_finds_sibling_modules(
     make_project: Callable[..., Path],
 ) -> None:
-    """The constants module may import a sibling module from src/."""
-    root = make_project(
+    """The constants module may import a sibling module from its dir."""
+    py_file = make_project(
         "from helper_mod import VALUE\n"
         "class A:\n    X = VALUE\n"
         "SHELL_EXPORT = (A,)\n"
     )
-    (root / "src" / "helper_mod.py").write_text("VALUE = 'sib'\n")
-    module = gen.load_module(root / "src" / "project_constants.py")
-    assert module.A.X == "sib"
+    (py_file.parent / "helper_mod.py").write_text("VALUE = 'sib'\n")
+    assert gen.load_module(py_file).A.X == "sib"
 
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 # RENDERING
 
 
-def test_build_shell_header_and_guard(
-    make_project: Callable[..., Path],
-) -> None:
-    """The header holds the source sha256; PROJECT_ROOT is required."""
-    root = make_project()
-    py = root / "src" / "project_constants.py"
-    text = gen.build_shell(root)
-    digest = hashlib.sha256(py.read_bytes()).hexdigest()
+def test_build_shell_header(make_project: Callable[..., Path]) -> None:
+    """The header holds the source sha256 and the regenerate command."""
+    py_file = make_project()
+    text = gen.build_shell(py_file, py_file.parent.parent)
+    digest = hashlib.sha256(py_file.read_bytes()).hexdigest()
     lines = text.splitlines()
     assert lines[0] == "# shellcheck shell=bash"
     assert f"# sha256: {digest}" in lines
-    assert ': "${PROJECT_ROOT:?' in text
+    assert (
+        "# Regenerate, from the project root: "
+        "bh_gen_constants.py src/project_constants.py"
+    ) in lines
     assert text.endswith("\n")
+
+
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+def test_build_shell_sets_root_from_own_location(
+    make_project: Callable[..., Path],
+) -> None:
+    """The file derives PROJECT_ROOT from its own directory, not a caller."""
+    py_file = make_project()
+    text = gen.build_shell(py_file, py_file.parent.parent)
+    assert '"$(dirname "${BASH_SOURCE[0]}")/.."' in text
+    assert ': "${PROJECT_ROOT:?' not in text
+
+
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+def test_build_shell_custom_root(make_project: Callable[..., Path]) -> None:
+    """A root that is not the grandparent: more hops, --root in the header."""
+    py_file = make_project(rel="config/sub/my_consts.py")
+    root = py_file.parent.parent.parent
+    text = gen.build_shell(py_file, root)
+    assert '"$(dirname "${BASH_SOURCE[0]}")/../.."' in text
+    assert (
+        "# Regenerate, from the project root: "
+        "bh_gen_constants.py config/sub/my_consts.py --root ."
+    ) in text.splitlines()
+    assert "BH_LOADED_MY_CONSTS" in text
+
+
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+def test_build_shell_root_must_contain_file(
+    make_project: Callable[..., Path], tmp_path: Path
+) -> None:
+    """A root that does not contain the module raises ValueError."""
+    py_file = make_project()
+    other = tmp_path / "other"
+    other.mkdir()
+    with pytest.raises(ValueError, match="root"):
+        gen.build_shell(py_file, other)
 
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -261,8 +351,9 @@ def test_build_shell_has_no_machine_specific_paths(
     make_project: Callable[..., Path],
 ) -> None:
     """The project's absolute location never appears in the output."""
-    root = make_project()
-    assert str(root) not in gen.build_shell(root)
+    py_file = make_project()
+    root = py_file.parent.parent
+    assert str(root) not in gen.build_shell(py_file, root)
 
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -272,17 +363,19 @@ def test_build_shell_is_identical_for_copies(
     """Two copies of a project at different places give the same output."""
     first = make_project(name="one")
     second = make_project(name="two")
-    assert gen.build_shell(first) == gen.build_shell(second)
+    assert gen.build_shell(first, first.parent.parent) == gen.build_shell(
+        second, second.parent.parent
+    )
 
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 def test_build_shell_assignments(make_project: Callable[..., Path]) -> None:
     """Every exported attribute appears once, in class then attr order."""
-    root = make_project()
-    text = gen.build_shell(root)
+    py_file = make_project()
+    text = gen.build_shell(py_file, py_file.parent.parent)
     names = re.findall(r"^readonly (?:-a )?([A-Z_0-9]+)=", text, re.MULTILINE)
     assert names == [
-        "BH_PROJECT_CONSTANTS_LOADED",
+        "BH_LOADED_PROJECT_CONSTANTS",
         "PATHS_HERE",
         "PATHS_DATA",
         "PATHS_RAW",
@@ -302,17 +395,36 @@ def test_build_shell_assignments(make_project: Callable[..., Path]) -> None:
 
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+@pytest.mark.parametrize(
+    "source",
+    [
+        # PROJECT_ROOT is set by the file itself
+        "class Project:\n    ROOT = 1\nSHELL_EXPORT = (Project,)\n",
+        # the guard of this very file
+        "class Bh:\n    LOADED_PROJECT_CONSTANTS = 1\nSHELL_EXPORT = (Bh,)\n",
+    ],
+)
+def test_build_shell_rejects_reserved_names(
+    make_project: Callable[..., Path], source: str
+) -> None:
+    """Constants may not overwrite PROJECT_ROOT or the file's guard."""
+    py_file = make_project(source)
+    with pytest.raises(gen.ExportError, match="reserved"):
+        gen.build_shell(py_file, py_file.parent.parent)
+
+
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 def test_build_shell_rejects_duplicate_names(
     make_project: Callable[..., Path],
 ) -> None:
     """A_B.C and A.B_C both map to A_B_C: an ExportError, not an override."""
-    root = make_project(
+    py_file = make_project(
         "class A_B:\n    C = 1\n"
         "class A:\n    B_C = 2\n"
         "SHELL_EXPORT = (A_B, A)\n"
     )
     with pytest.raises(gen.ExportError, match="A_B_C"):
-        gen.build_shell(root)
+        gen.build_shell(py_file, py_file.parent.parent)
 
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -320,9 +432,11 @@ def test_build_shell_rejects_unsupported_value(
     make_project: Callable[..., Path],
 ) -> None:
     """A dict in an exported class raises ExportError naming it."""
-    root = make_project("class A:\n    MAP = {'a': 1}\nSHELL_EXPORT = (A,)\n")
+    py_file = make_project(
+        "class A:\n    MAP = {'a': 1}\nSHELL_EXPORT = (A,)\n"
+    )
     with pytest.raises(gen.ExportError, match="A_MAP"):
-        gen.build_shell(root)
+        gen.build_shell(py_file, py_file.parent.parent)
 
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -330,25 +444,27 @@ def test_build_shell_keeps_symlinked_child_under_root(
     make_project: Callable[..., Path], tmp_path: Path
 ) -> None:
     """data/ as a symlink elsewhere still maps to ${PROJECT_ROOT}/data."""
-    root = make_project(
+    py_file = make_project(
         "from pathlib import Path\n"
         "class P:\n"
         "    HERE = Path(__file__).resolve().parent.parent\n"
         "    DATA = HERE / 'data'\n"
         "SHELL_EXPORT = (P,)\n"
     )
+    root = py_file.parent.parent
     target = tmp_path / "elsewhere"
     target.mkdir()
     (root / "data").symlink_to(target)
-    text = gen.build_shell(root)
+    text = gen.build_shell(py_file, root)
     assert 'readonly P_DATA="${PROJECT_ROOT}"/data' in text
 
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 def test_build_shell_missing_constants_file(tmp_path: Path) -> None:
-    """A root without src/project_constants.py raises FileNotFoundError."""
-    with pytest.raises(FileNotFoundError, match="project_constants.py"):
-        gen.build_shell(tmp_path)
+    """A module path that does not exist raises FileNotFoundError."""
+    missing = tmp_path / "src" / "nope.py"
+    with pytest.raises(FileNotFoundError, match="nope.py"):
+        gen.build_shell(missing, tmp_path)
 
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -376,20 +492,56 @@ def test_write_atomic_replaces_existing(tmp_path: Path) -> None:
 # MAIN
 
 
-def test_main_writes_output(make_project: Callable[..., Path]) -> None:
-    """main() writes src/project_constants.sh and returns 0."""
-    root = make_project()
-    assert gen.main(["--project", str(root)]) == 0
-    out = root / "src" / "project_constants.sh"
-    assert out.read_text() == gen.build_shell(root)
+def test_main_writes_sibling_file(make_project: Callable[..., Path]) -> None:
+    """main() writes <stem>.sh next to the module and returns 0."""
+    py_file = make_project(rel="src/my_consts.py")
+    assert gen.main([str(py_file)]) == 0
+    out = py_file.with_suffix(".sh")
+    assert out.read_text() == gen.build_shell(py_file, py_file.parent.parent)
+
+
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+def test_main_relative_path(
+    make_project: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A module path relative to the working directory works too."""
+    py_file = make_project()
+    monkeypatch.chdir(py_file.parent.parent)
+    assert gen.main(["src/project_constants.py"]) == 0
+    assert py_file.with_suffix(".sh").is_file()
+
+
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+def test_main_root_option(make_project: Callable[..., Path]) -> None:
+    """--root overrides the grandparent default."""
+    py_file = make_project(rel="config/sub/my_consts.py")
+    root = py_file.parent.parent.parent
+    assert gen.main([str(py_file), "--root", str(root)]) == 0
+    out = py_file.with_suffix(".sh")
+    assert out.read_text() == gen.build_shell(py_file, root)
+
+
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+def test_main_root_not_containing_file(
+    make_project: Callable[..., Path],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A --root that does not contain the module gives exit code 1."""
+    py_file = make_project()
+    other = tmp_path / "other"
+    other.mkdir()
+    assert gen.main([str(py_file), "--root", str(other)]) == 1
+    assert not py_file.with_suffix(".sh").exists()
+    assert "[error]" in capsys.readouterr().err
 
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 def test_main_check_up_to_date(make_project: Callable[..., Path]) -> None:
     """--check returns 0 when the file matches."""
-    root = make_project()
-    gen.main(["--project", str(root)])
-    assert gen.main(["--project", str(root), "--check"]) == 0
+    py_file = make_project()
+    gen.main([str(py_file)])
+    assert gen.main([str(py_file), "--check"]) == 0
 
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -397,19 +549,21 @@ def test_main_check_stale_does_not_write(
     make_project: Callable[..., Path], capsys: pytest.CaptureFixture[str]
 ) -> None:
     """--check returns 1 for a stale file and leaves it untouched."""
-    root = make_project()
-    out = root / "src" / "project_constants.sh"
+    py_file = make_project()
+    out = py_file.with_suffix(".sh")
     out.write_text("stale\n")
-    assert gen.main(["--project", str(root), "--check"]) == 1
+    assert gen.main([str(py_file), "--check"]) == 1
     assert out.read_text() == "stale\n"
-    assert "out of date" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "out of date" in err
+    assert "bh_gen_constants.py" in err
 
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 def test_main_check_missing_file(make_project: Callable[..., Path]) -> None:
     """--check returns 1 when the generated file does not exist."""
-    root = make_project()
-    assert gen.main(["--project", str(root), "--check"]) == 1
+    py_file = make_project()
+    assert gen.main([str(py_file), "--check"]) == 1
 
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -417,16 +571,28 @@ def test_main_export_error_returns_1_and_writes_nothing(
     make_project: Callable[..., Path], capsys: pytest.CaptureFixture[str]
 ) -> None:
     """An unsupported value gives exit code 1, an error, and no file."""
-    root = make_project("class A:\n    MAP = {}\nSHELL_EXPORT = (A,)\n")
-    assert gen.main(["--project", str(root)]) == 1
-    assert not (root / "src" / "project_constants.sh").exists()
+    py_file = make_project("class A:\n    MAP = {}\nSHELL_EXPORT = (A,)\n")
+    assert gen.main([str(py_file)]) == 1
+    assert not py_file.with_suffix(".sh").exists()
     assert "[error]" in capsys.readouterr().err
 
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-def test_main_missing_project(
+def test_main_missing_module(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A root without project_constants.py gives exit code 1."""
-    assert gen.main(["--project", str(tmp_path)]) == 1
-    assert "project_constants.py" in capsys.readouterr().err
+    """A module path that does not exist gives exit code 1."""
+    assert gen.main([str(tmp_path / "src" / "nope.py")]) == 1
+    assert "nope.py" in capsys.readouterr().err
+
+
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+def test_main_not_a_python_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A path without .py gives exit code 1."""
+    txt = tmp_path / "src" / "consts.txt"
+    txt.parent.mkdir()
+    txt.write_text("X = 1\n")
+    assert gen.main([str(txt)]) == 1
+    assert ".py" in capsys.readouterr().err

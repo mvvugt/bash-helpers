@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
 """
-Generate a project's src/project_constants.sh from src/project_constants.py.
+Generate a bash constants file (<name>.sh) from a Python one (<name>.py).
 
 The Python module stays the single source of truth. Its `SHELL_EXPORT`
 tuple lists the classes to export; every public, non-callable class
 attribute becomes a readonly bash variable named `<CLASS>_<ATTR>` (upper
-case). Paths below the project root are written relative to
-`${PROJECT_ROOT}`, so the generated file works on every machine. The
-header holds the sha256 of the Python module, which `bh_source_constants`
-(lib/bh_constants.sh) checks before sourcing.
+case). The .sh file is written next to the .py file.
+
+The project root defaults to the module's grandparent (`<root>/src/x.py`)
+and can be set with --root. Paths below the root are written relative to
+`${PROJECT_ROOT}`, which the .sh file sets from its own location when
+sourced (like `Path(__file__).parent.parent` in Python), so the file works
+on every machine. The header holds the sha256 of the Python module, which
+`bh_source_constants` (lib/bh_constants.sh) checks before sourcing.
 
 Supported values: str, int, float, bool (0 = true, 1 = false, as in
 shflags), pathlib paths, and tuples/lists/sets/frozensets of those (bash
@@ -16,8 +20,9 @@ arrays; sets are sorted). Anything else is an error.
 
 Usage
 -----
-    bh_gen_constants.py --project <root>           # (re)write the file
-    bh_gen_constants.py --project <root> --check   # exit 1 if out of date
+    bh_gen_constants.py src/project_constants.py           # (re)write .sh
+    bh_gen_constants.py src/project_constants.py --check   # 1 if stale
+    bh_gen_constants.py config/x/my.py --root .            # other root
 """
 
 
@@ -42,16 +47,14 @@ from types import ModuleType
 # CONSTANTS
 
 PROG_NAME: str = "bh_gen_constants.py"
-CONSTANTS_PY: PurePath = PurePath("src", "project_constants.py")
-CONSTANTS_SH: PurePath = PurePath("src", "project_constants.sh")
 EXPORT_ATTR: str = "SHELL_EXPORT"
 ROOT_VAR: str = "PROJECT_ROOT"
-GUARD_VAR: str = "BH_PROJECT_CONSTANTS_LOADED"
+GUARD_PREFIX: str = "BH_LOADED_"
 SHA256_PREFIX: str = "# sha256: "
-RESERVED_NAMES: frozenset[str] = frozenset({ROOT_VAR, GUARD_VAR})
 SEQUENCE_TYPES: tuple[type, ...] = (tuple, list)
 SET_TYPES: tuple[type, ...] = (frozenset, set)
 IDENTIFIER: re.Pattern[str] = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+NOT_NAME_CHAR: re.Pattern[str] = re.compile(r"[^A-Za-z0-9_]")
 
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -77,6 +80,81 @@ def _log(level: str, message: str) -> None:
         The message text.
     """
     print(f"[{level}] {message}", file=sys.stderr)
+
+
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+def output_path(py_file: Path) -> Path:
+    """Return the bash file for a constants module: same place and stem.
+
+    Parameters
+    ----------
+    py_file : `Path`
+        The constants module, e.g. ``src/project_constants.py``.
+
+    Returns
+    -------
+    sh_file : `Path`
+        The module path with ``.sh`` instead of ``.py``.
+
+    Raises
+    ------
+    ValueError
+        If `py_file` does not end in ``.py``.
+    """
+    if py_file.suffix != ".py":
+        raise ValueError(f"constants module must be a .py file: {py_file}")
+    return py_file.with_suffix(".sh")
+
+
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+def guard_name(stem: str) -> str:
+    """Return the bash guard variable for a constants file.
+
+    Parameters
+    ----------
+    stem : `str`
+        The file name without extension, e.g. ``project_constants``.
+
+    Returns
+    -------
+    name : `str`
+        ``BH_LOADED_<STEM>``, upper case, other characters as ``_``. Each
+        file has its own guard, so several files can be loaded.
+    """
+    return GUARD_PREFIX + NOT_NAME_CHAR.sub("_", stem).upper()
+
+
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+def root_hops(sh_dir: Path, root: Path) -> str:
+    """Return the relative path from the bash file's directory to the root.
+
+    Parameters
+    ----------
+    sh_dir : `Path`
+        Absolute directory of the bash file.
+    root : `Path`
+        Absolute project root.
+
+    Returns
+    -------
+    hops : `str`
+        ``.`` if the file is in the root, else ``..`` once per level, e.g.
+        ``..`` for ``<root>/src``.
+
+    Raises
+    ------
+    ValueError
+        If the root is not `sh_dir` or one of its parents.
+    """
+    try:
+        rel = sh_dir.relative_to(root)
+    except ValueError:
+        raise ValueError(
+            f"root {root} does not contain the constants file dir {sh_dir}"
+        ) from None
+    if not rel.parts:
+        return "."
+    return "/".join([".."] * len(rel.parts))
 
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -248,7 +326,7 @@ def load_module(path: Path) -> ModuleType:
     Parameters
     ----------
     path : `Path`
-        Path to project_constants.py.
+        Path to the constants module.
 
     Returns
     -------
@@ -263,7 +341,7 @@ def load_module(path: Path) -> ModuleType:
     Notes
     -----
     The module's directory is put first on ``sys.path`` while importing, so
-    it can import sibling modules from ``src/`` as it does in the project.
+    it can import sibling modules, as it does in the project.
     """
     if not path.is_file():
         raise FileNotFoundError(f"constants module not found: {path}")
@@ -315,13 +393,52 @@ def export_classes(module: ModuleType) -> tuple[type, ...]:
 
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-def build_shell(project: Path) -> str:
-    """Return the text of src/project_constants.sh for a project.
+def _root_lines(guard: str, hops: str) -> list[str]:
+    """Return the bash lines that set PROJECT_ROOT from the file's location.
 
     Parameters
     ----------
-    project : `Path`
-        Project root holding src/project_constants.py.
+    guard : `str`
+        The file's guard variable (see `guard_name`).
+    hops : `str`
+        Relative path from the file's directory to the root.
+
+    Returns
+    -------
+    lines : `list` [`str`]
+        Skip if already loaded; set PROJECT_ROOT (readonly), or check that
+        an existing one is the same; ``return 1`` if it differs.
+    """
+    here = f'"$(dirname "${{BASH_SOURCE[0]}}")/{hops}"'
+    return [
+        f'if [[ -n "${{{guard}:-}}" ]]; then',
+        "    return 0",
+        "fi",
+        "# the project root, from this file's own location",
+        f'_bh_root="$(cd -P {here} && pwd -P)" || return 1',
+        f'if [[ -z "${{{ROOT_VAR}:-}}" ]]; then',
+        f'    readonly {ROOT_VAR}="${{_bh_root}}"',
+        f'elif [[ "${{{ROOT_VAR}}}" != "${{_bh_root}}" ]]; then',
+        f'    echo "[error] {ROOT_VAR} is ${{{ROOT_VAR}}}, but" \\',
+        '        "${BASH_SOURCE[0]} belongs to ${_bh_root}" >&2',
+        "    unset _bh_root",
+        "    return 1",
+        "fi",
+        "unset _bh_root",
+        f"readonly {guard}=1",
+    ]
+
+
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+def build_shell(py_file: Path, root: Path) -> str:
+    """Return the text of the bash file for a constants module.
+
+    Parameters
+    ----------
+    py_file : `Path`
+        The constants module.
+    root : `Path`
+        The project root: the module's directory or one of its parents.
 
     Returns
     -------
@@ -332,44 +449,43 @@ def build_shell(project: Path) -> str:
     Raises
     ------
     FileNotFoundError
-        If src/project_constants.py does not exist.
+        If `py_file` does not exist.
+    ValueError
+        If `py_file` is no .py file, or `root` does not contain it.
     ExportError
         If the export list or a constant cannot be written as bash, or two
-        constants map to the same bash name.
+        constants map to the same (or a reserved) bash name.
     """
-    root = project.resolve()
-    py_path = root / CONSTANTS_PY
-    if not py_path.is_file():
-        raise FileNotFoundError(f"{CONSTANTS_PY} not found in {root}")
-    digest = hashlib.sha256(py_path.read_bytes()).hexdigest()
-    module = load_module(py_path)
+    py_file = py_file.resolve()
+    root = root.resolve()
+    sh_file = output_path(py_file)
+    hops = root_hops(sh_file.parent, root)
+    if not py_file.is_file():
+        raise FileNotFoundError(f"constants module not found: {py_file}")
+    digest = hashlib.sha256(py_file.read_bytes()).hexdigest()
+    module = load_module(py_file)
+    guard = guard_name(py_file.stem)
+    regen = f"{PROG_NAME} {py_file.relative_to(root).as_posix()}"
+    if root != py_file.parent.parent:
+        regen += " --root ."
     lines = [
         "# shellcheck shell=bash",
         # SC2034: used by the sourcing scripts; SC2016: literal $ intended
         "# shellcheck disable=SC2034,SC2016",
-        (
-            f"# GENERATED by {PROG_NAME} from {CONSTANTS_PY.as_posix()}: "
-            "do not edit."
-        ),
-        f"# Regenerate, from the project root: {PROG_NAME} --project .",
+        f"# GENERATED by {PROG_NAME} from {py_file.name}: do not edit.",
+        f"# Regenerate, from the project root: {regen}",
         "# Booleans follow the shflags convention: 0 = true, 1 = false.",
         f"{SHA256_PREFIX}{digest}",
-        (
-            f': "${{{ROOT_VAR}:?set {ROOT_VAR} (bh_project_root) before '
-            f'sourcing {CONSTANTS_SH.as_posix()}}}"'
-        ),
-        f'if [[ -n "${{{GUARD_VAR}:-}}" ]]; then',
-        "    return 0",
-        "fi",
-        f"readonly {GUARD_VAR}=1",
+        *_root_lines(guard, hops),
     ]
+    reserved = {ROOT_VAR, guard}
     seen: dict[str, str] = {}
     for cls in export_classes(module):
         lines.append(f"# {cls.__name__}")
         for attr, value in class_items(cls):
             name = shell_name(cls.__name__, attr)
             origin = f"{cls.__name__}.{attr}"
-            if name in RESERVED_NAMES:
+            if name in reserved:
                 raise ExportError(f"{origin}: {name} is a reserved name")
             if name in seen:
                 raise ExportError(
@@ -412,15 +528,21 @@ def _init_cmd_args() -> argparse.ArgumentParser:
     """Create and configure the argument parser."""
     parser = argparse.ArgumentParser(
         prog=PROG_NAME,
-        description=(
-            f"Write <project>/{CONSTANTS_SH} from <project>/{CONSTANTS_PY}."
-        ),
+        description="Write <name>.sh next to the constants module <name>.py.",
     )
     parser.add_argument(
-        "--project",
+        "constants",
         type=Path,
-        required=True,
-        help="Project root holding src/project_constants.py.",
+        help="The constants module, e.g. src/project_constants.py.",
+    )
+    parser.add_argument(
+        "--root",
+        type=Path,
+        default=None,
+        help=(
+            "Project root, containing the module "
+            "(default: the module's grandparent)."
+        ),
     )
     parser.add_argument(
         "--check",
@@ -457,16 +579,21 @@ def main(argv: list[str] | None = None) -> int:
     """
     parser = _init_cmd_args()
     args = _parse_cmd_args(parser, argv)
+    py_file = args.constants.resolve()
+    root = args.root if args.root is not None else py_file.parent.parent
     try:
-        text = build_shell(args.project)
-    except (FileNotFoundError, ExportError) as err:
+        text = build_shell(py_file, root)
+    except (FileNotFoundError, ValueError, ExportError) as err:
         _log("error", str(err))
         return 1
-    out = args.project.resolve() / CONSTANTS_SH
+    out = output_path(py_file)
     if args.check:
         if not out.is_file() or out.read_text() != text:
+            regen = f"{PROG_NAME} {py_file}"
+            if args.root is not None:
+                regen += f" --root {root.resolve()}"
             _log("error", f"{out} is missing or out of date")
-            _log("error", f"regenerate with: {PROG_NAME} --project .")
+            _log("error", f"regenerate with: {regen}")
             return 1
         _log("info", f"{out} is up to date")
         return 0

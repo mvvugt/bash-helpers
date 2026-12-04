@@ -1,4 +1,4 @@
-"""Shared fixtures: fake projects with a src/project_constants.py."""
+"""Shared fixtures: fake projects with a constants module."""
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 # IMPORTS
@@ -61,17 +61,20 @@ BASIC_CONSTANTS: str = """
 def make_project(tmp_path: Path) -> Callable[..., Path]:
     """Return a factory writing a fake project with given constants source.
 
-    The factory takes the module source (dedented) and an optional project
-    directory name, and returns the project root.
+    The factory takes the module source (dedented), the project directory
+    name and the module's path relative to the project root, and returns
+    the module's path (the project root is ``<tmp>/<name>``).
     """
 
-    def _make(source: str = BASIC_CONSTANTS, name: str = "proj") -> Path:
-        root = tmp_path / name
-        (root / "src").mkdir(parents=True)
-        (root / "src" / "project_constants.py").write_text(
-            textwrap.dedent(source)
-        )
-        return root
+    def _make(
+        source: str = BASIC_CONSTANTS,
+        name: str = "proj",
+        rel: str = "src/project_constants.py",
+    ) -> Path:
+        py_file = tmp_path / name / rel
+        py_file.parent.mkdir(parents=True, exist_ok=True)
+        py_file.write_text(textwrap.dedent(source))
+        return py_file
 
     return _make
 

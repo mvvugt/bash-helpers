@@ -2,29 +2,25 @@
 # @@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@ #
 # Project constants for bash scripts, generated from Python.                  #
 #                                                                             #
-# A project keeps its constants in src/project_constants.py (the single       #
-# source of truth). bh_gen_constants.py writes src/project_constants.sh from  #
-# it; this library finds the project root and sources that file, after       #
-# checking it is not out of date. Requires bash-helpers/lib on $PATH.         #
+# A project keeps its constants in a Python module, e.g.                      #
+# src/project_constants.py (the single source of truth).                      #
+# bh_gen_constants.py writes src/project_constants.sh next to it. That file  #
+# sets PROJECT_ROOT from its own location (by default the parent of its      #
+# directory) and defines the constants. This library checks the .sh is not   #
+# out of date with the .py, then sources it. Needs bash-helpers/lib on PATH. #
 #                                                                             #
 # Usage, after shflags parsing and before `set -euo pipefail`:                #
 #   . bh_constants.sh                                                         #
 #   set -euo pipefail                                                         #
-#   bh_project_root "${FLAGS_root}" "${BASH_SOURCE[0]}"                       #
-#   bh_source_constants                                                       #
-#   echo "${PATHS_DATA}"                                                      #
+#   bh_source_constants "$(dirname "${BASH_SOURCE[0]}")/project_constants.sh" #
+#   echo "${PROJECT_ROOT}" "${PATHS_DATA}"                                    #
 #                                                                             #
-# Both functions exit the script on error (not just return), so a missing or #
-# stale constants file can never be used, with or without `set -e`.          #
+# bh_source_constants exits the script on error (not just returns), so a     #
+# missing or stale constants file can never be used, with or without set -e. #
 # @@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@ #
 
 # shellcheck disable=SC1091  # found on PATH at runtime
 . bh_utils.sh
-
-# layout of a project, relative to its root (not readonly: may be re-sourced)
-BH_CONSTANTS_PY="src/project_constants.py"
-BH_CONSTANTS_SH="src/project_constants.sh"
-BH_CONSTANTS_REGEN="bh_gen_constants.py --project"
 
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -64,91 +60,51 @@ _bh_sha256() {
 
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-# Set the readonly global PROJECT_ROOT to the absolute project root.
+# Source a generated constants file after checking it matches its .py.
 #
-# Uses the --root value if given, otherwise the parent of the script's
-# directory (scripts live in <root>/src/). Either way the result must hold
-# src/project_constants.py, so a wrong guess fails loudly: under sbatch the
-# script runs from a spool-dir copy, and --root is then required.
-#
-# Parameters
-# ----------
-#   $1 - root_flag   : Value of --root; may be empty.
-#   $2 - script_path : The calling script, i.e. "${BASH_SOURCE[0]}".
-#
-# Returns
-# -------
-#   0 on success (also when PROJECT_ROOT is already this root). Exits the
-#   script with 1 if the root holds no src/project_constants.py, or if
-#   PROJECT_ROOT is already set to another directory.
-#
-# Example
-# -------
-#   bh_project_root "${FLAGS_root}" "${BASH_SOURCE[0]}"
-# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-bh_project_root() {
-    local root_flag="${1-}"
-    local script_path="${2-}"
-    local candidate
-    local resolved
-    if [[ -n "${root_flag}" ]]; then
-        candidate="${root_flag}"
-    elif [[ -n "${script_path}" ]]; then
-        candidate="$(dirname "${script_path}")/.."
-    else
-        error_msg "bh_project_root: give --root or the script path"
-        exit 1
-    fi
-    if [[ ! -f "${candidate}/${BH_CONSTANTS_PY}" ]]; then
-        error_msg "not a project root (no ${BH_CONSTANTS_PY}): ${candidate}"
-        if [[ -z "${root_flag}" ]]; then
-            # error_msg prints only its first argument: one string
-            error_msg "pass the project root with --root (required under \
-sbatch, which runs a copy of the script)"
-        fi
-        exit 1
-    fi
-    resolved="$(cd "${candidate}" && pwd -P)"
-    if [[ -n "${PROJECT_ROOT:-}" ]]; then
-        if [[ "${PROJECT_ROOT}" == "${resolved}" ]]; then
-            return 0
-        fi
-        error_msg "PROJECT_ROOT is already ${PROJECT_ROOT}, not ${resolved}"
-        exit 1
-    fi
-    PROJECT_ROOT="${resolved}"
-    readonly PROJECT_ROOT
-}
-
-
-# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-# Source ${PROJECT_ROOT}/src/project_constants.sh after checking it matches
-# src/project_constants.py (sha256 in its header).
+# The .py with the same name must sit next to the .sh; the sha256 in the
+# .sh header must match it. Sourcing sets the readonly PROJECT_ROOT (from
+# the file's own location) and the <CLASS>_<ATTR> constants.
 #
 # Parameters
 # ----------
-#   None; needs PROJECT_ROOT (see bh_project_root).
+#   $1 - sh_file : The generated file, e.g. <root>/src/project_constants.sh.
 #
 # Returns
 # -------
-#   0 on success. Exits the script with 1 if PROJECT_ROOT is unset, the
-#   generated file is missing or has no sha256 header, or it is out of
-#   date; the message names the command that regenerates it.
+#   0 on success, also when the file was already sourced. Exits the script
+#   with 1 if the argument is no .sh file, the .py or .sh is missing, the
+#   .sh has no sha256 header or is out of date, or PROJECT_ROOT is already
+#   set to another project; the message says how to fix it.
 #
 # Outputs
 # -------
-#   Defines the readonly <CLASS>_<ATTR> constants in the calling shell.
+#   Defines PROJECT_ROOT and the constants in the calling shell.
+#
+# Example
+# -------
+#   bh_source_constants "$(dirname "${BASH_SOURCE[0]}")/project_constants.sh"
+#   bh_source_constants "${FLAGS_root}/src/project_constants.sh"
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 bh_source_constants() {
-    if [[ -z "${PROJECT_ROOT:-}" ]]; then
-        error_msg "PROJECT_ROOT is not set: call bh_project_root first"
-        exit 1
-    fi
-    local py_file="${PROJECT_ROOT}/${BH_CONSTANTS_PY}"
-    local sh_file="${PROJECT_ROOT}/${BH_CONSTANTS_SH}"
-    local regen="${BH_CONSTANTS_REGEN} ${PROJECT_ROOT}"
+    local sh_file="${1-}"
+    local py_file
+    local regen
     local expected
     local actual
+    if [[ "${sh_file}" != *.sh ]]; then
+        error_msg "bh_source_constants: give the constants .sh file path"
+        exit 1
+    fi
+    py_file="${sh_file%.sh}.py"
+    regen="bh_gen_constants.py ${py_file}"
+    if [[ ! -f "${py_file}" ]]; then
+        error_msg "constants module not found: ${py_file}"
+        # error_msg prints only its first argument: one string
+        error_msg "is the path right? Under sbatch the script runs from a \
+copy, so pass the project root (e.g. --root)"
+        exit 1
+    fi
     if [[ ! -f "${sh_file}" ]]; then
         error_msg "missing ${sh_file}; generate it with: ${regen}"
         exit 1
@@ -163,9 +119,12 @@ bh_source_constants() {
     fi
     if [[ "${expected}" != "${actual}" ]]; then
         error_msg "${sh_file} is out of date with ${py_file}"
-        error_msg "regenerate with: ${regen}"
+        error_msg "regenerate with: ${regen} (add --root if the project \
+root is not its grandparent)"
         exit 1
     fi
     # shellcheck disable=SC1090  # generated per project, path known at runtime
-    . "${sh_file}"
+    if ! . "${sh_file}"; then
+        exit 1
+    fi
 }

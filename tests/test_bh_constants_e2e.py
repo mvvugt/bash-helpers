@@ -1,4 +1,4 @@
-"""End-to-end tests: generate project_constants.sh and use it from bash.
+"""End-to-end tests: generate a constants .sh file and use it from bash.
 
 The generator runs as a command (subprocess); the bash side sources
 lib/bh_constants.sh exactly like a project script does.
@@ -21,22 +21,24 @@ from conftest import GENERATOR
 
 # sourcing order used by project scripts: bh_* libs before set -euo pipefail
 PREAMBLE: str = ". bh_constants.sh\nset -euo pipefail\n"
+LAX_PREAMBLE: str = ". bh_constants.sh\n"
 
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 # HELPERS
 
 
-def _generate(root: Path, env: dict[str, str]) -> None:
-    """Run the generator command for a project and assert it succeeded."""
+def _generate(py_file: Path, env: dict[str, str], *extra: str) -> Path:
+    """Run the generator command, assert success, return the .sh path."""
     result = subprocess.run(
-        [sys.executable, str(GENERATOR), "--project", str(root)],
+        [sys.executable, str(GENERATOR), str(py_file), *extra],
         env=env,
         capture_output=True,
         text=True,
         check=False,
     )
     assert result.returncode == 0, result.stderr
+    return py_file.with_suffix(".sh")
 
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -55,6 +57,20 @@ def _bash(
 
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+def _run_script(
+    script: Path, env: dict[str, str]
+) -> subprocess.CompletedProcess[str]:
+    """Run a bash script file and return the completed process."""
+    return subprocess.run(
+        ["bash", str(script)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 # VALUES
 
 
@@ -62,12 +78,11 @@ def test_values_round_trip(
     make_project: Callable[..., Path], lib_env: dict[str, str]
 ) -> None:
     """Every exported value reads back exactly in bash."""
-    root = make_project()
-    _generate(root, lib_env)
+    py_file = make_project()
+    sh_file = _generate(py_file, lib_env)
     result = _bash(
         PREAMBLE
-        + f'bh_project_root "{root}" ""\n'
-        + "bh_source_constants\n"
+        + f'bh_source_constants "{sh_file}"\n'
         + 'printf "%s\\n" "${PATHS_HERE}" "${PATHS_RAW}" '
         + '"${PATHS_EXTERNAL}" "${PATHS_SUBDIR}" "${CONSTANTS_NAME}" '
         + '"${CONSTANTS_COUNT}" "${CONSTANTS_RATIO}" '
@@ -78,7 +93,7 @@ def test_values_round_trip(
         lib_env,
     )
     assert result.returncode == 0, result.stderr
-    real = root.resolve()
+    real = py_file.parent.parent.resolve()
     assert result.stdout.splitlines() == [
         str(real),
         str(real / "data" / "raw"),
@@ -109,31 +124,38 @@ def test_moved_project_uses_new_location(
     tmp_path: Path,
 ) -> None:
     """Generated once, then copied: paths follow the copy (other machine)."""
-    root = make_project()
-    _generate(root, lib_env)
+    py_file = make_project()
+    _generate(py_file, lib_env)
     moved = tmp_path / "other machine" / "proj"
-    shutil.copytree(root, moved)
+    shutil.copytree(py_file.parent.parent, moved)
     result = _bash(
         PREAMBLE
-        + f'bh_project_root "{moved}" ""\n'
-        + 'bh_source_constants\necho "${PATHS_DATA}"\n',
+        + f'bh_source_constants "{moved}/src/project_constants.sh"\n'
+        + 'echo "${PROJECT_ROOT}"\necho "${PATHS_DATA}"\n',
         lib_env,
     )
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == str(moved.resolve() / "data")
+    assert result.stdout.splitlines() == [
+        str(moved.resolve()),
+        str(moved.resolve() / "data"),
+    ]
 
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-def test_constants_are_readonly(
-    make_project: Callable[..., Path], lib_env: dict[str, str]
+@pytest.mark.parametrize(
+    "assignment", ["CONSTANTS_COUNT=5", "PROJECT_ROOT=/elsewhere"]
+)
+def test_constants_and_root_are_readonly(
+    make_project: Callable[..., Path],
+    lib_env: dict[str, str],
+    assignment: str,
 ) -> None:
-    """Assigning to a constant after sourcing fails."""
-    root = make_project()
-    _generate(root, lib_env)
+    """Assigning to a constant or PROJECT_ROOT after sourcing fails."""
+    sh_file = _generate(make_project(), lib_env)
     result = _bash(
         PREAMBLE
-        + f'bh_project_root "{root}" ""\nbh_source_constants\n'
-        + "CONSTANTS_COUNT=5\necho AFTER\n",
+        + f'bh_source_constants "{sh_file}"\n'
+        + f"{assignment}\necho AFTER\n",
         lib_env,
     )
     assert result.returncode != 0
@@ -145,33 +167,36 @@ def test_sourcing_twice_is_harmless(
     make_project: Callable[..., Path], lib_env: dict[str, str]
 ) -> None:
     """A second bh_source_constants call is a no-op, not a readonly error."""
-    root = make_project()
-    _generate(root, lib_env)
+    py_file = make_project()
+    sh_file = _generate(py_file, lib_env)
     result = _bash(
         PREAMBLE
-        + f'bh_project_root "{root}" ""\n'
-        + 'bh_source_constants\nbh_source_constants\necho "${PATHS_DATA}"\n',
+        + f'bh_source_constants "{sh_file}"\n'
+        + f'bh_source_constants "{sh_file}"\n'
+        + 'echo "${PATHS_DATA}"\n',
         lib_env,
     )
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == str(root.resolve() / "data")
+    assert result.stdout.strip() == str(
+        py_file.parent.parent.resolve() / "data"
+    )
 
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-def test_generated_file_needs_project_root(
+def test_generated_file_works_on_its_own(
     make_project: Callable[..., Path], lib_env: dict[str, str]
 ) -> None:
-    """Sourcing the file directly without PROJECT_ROOT stops the script."""
-    root = make_project()
-    _generate(root, lib_env)
+    """Sourced directly (no library), the file still sets PROJECT_ROOT."""
+    py_file = make_project()
+    sh_file = _generate(py_file, lib_env)
     result = _bash(
-        f'set -euo pipefail\n. "{root}/src/project_constants.sh"\n'
-        + "echo AFTER\n",
+        f'set -euo pipefail\n. "{sh_file}"\n'
+        + 'echo "${PROJECT_ROOT}"\necho "${PATHS_DATA}"\n',
         lib_env,
     )
-    assert result.returncode != 0
-    assert "AFTER" not in result.stdout
-    assert "PROJECT_ROOT" in result.stderr
+    assert result.returncode == 0, result.stderr
+    root = py_file.parent.parent.resolve()
+    assert result.stdout.splitlines() == [str(root), str(root / "data")]
 
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -182,10 +207,9 @@ def test_generated_file_passes_shellcheck(
     make_project: Callable[..., Path], lib_env: dict[str, str]
 ) -> None:
     """The generated file is clean under shellcheck."""
-    root = make_project()
-    _generate(root, lib_env)
+    sh_file = _generate(make_project(), lib_env)
     result = subprocess.run(
-        ["shellcheck", str(root / "src" / "project_constants.sh")],
+        ["shellcheck", str(sh_file)],
         capture_output=True,
         text=True,
         check=False,
@@ -197,36 +221,46 @@ def test_generated_file_passes_shellcheck(
 # PROJECT ROOT
 
 
-def test_root_from_script_location(
+def test_custom_name_and_root(
     make_project: Callable[..., Path], lib_env: dict[str, str]
 ) -> None:
-    """Without --root, the parent of the script's directory is the root."""
-    root = make_project()
-    script = root / "src" / "run.sh"
-    script.write_text(
-        "#!/usr/bin/env bash\n"
-        + PREAMBLE
-        + 'bh_project_root "" "${BASH_SOURCE[0]}"\necho "${PROJECT_ROOT}"\n'
+    """Any file name and depth: --root decides PROJECT_ROOT."""
+    py_file = make_project(
+        "from pathlib import Path\n"
+        "class P:\n"
+        "    HERE = Path(__file__).resolve().parent.parent.parent\n"
+        "    DATA = HERE / 'data'\n"
+        "SHELL_EXPORT = (P,)\n",
+        rel="config/sub/my_consts.py",
     )
-    result = subprocess.run(
-        ["bash", str(script)],
-        env=lib_env,
-        capture_output=True,
-        text=True,
-        check=False,
+    root = py_file.parent.parent.parent
+    sh_file = _generate(py_file, lib_env, "--root", str(root))
+    assert sh_file.name == "my_consts.sh"
+    result = _bash(
+        PREAMBLE
+        + f'bh_source_constants "{sh_file}"\n'
+        + 'echo "${PROJECT_ROOT}"\necho "${P_DATA}"\n',
+        lib_env,
     )
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == str(root.resolve())
+    assert result.stdout.splitlines() == [
+        str(root.resolve()),
+        str(root.resolve() / "data"),
+    ]
 
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-def test_relative_root_becomes_absolute(
+def test_relative_path_gives_absolute_root(
     make_project: Callable[..., Path], lib_env: dict[str, str]
 ) -> None:
-    """A relative --root is resolved to an absolute path."""
-    root = make_project()
+    """A .sh path relative to the working dir still gives an absolute root."""
+    py_file = make_project()
+    _generate(py_file, lib_env)
+    root = py_file.parent.parent
     result = _bash(
-        PREAMBLE + 'bh_project_root "proj" ""\necho "${PROJECT_ROOT}"\n',
+        PREAMBLE
+        + 'bh_source_constants "proj/src/project_constants.sh"\n'
+        + 'echo "${PROJECT_ROOT}"\n',
         lib_env,
         cwd=root.parent,
     )
@@ -235,115 +269,136 @@ def test_relative_root_becomes_absolute(
 
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-def test_root_is_readonly(
+def test_two_files_in_one_project(
     make_project: Callable[..., Path], lib_env: dict[str, str]
 ) -> None:
-    """PROJECT_ROOT cannot be changed after bh_project_root."""
-    root = make_project()
+    """Two constants files of the same project can both be loaded."""
+    first = make_project("class A:\n    X = 1\nSHELL_EXPORT = (A,)\n")
+    second = make_project(
+        "class B:\n    Y = 2\nSHELL_EXPORT = (B,)\n", rel="src/more.py"
+    )
     result = _bash(
-        PREAMBLE + f'bh_project_root "{root}" ""\n'
-        "PROJECT_ROOT=/elsewhere\necho AFTER\n",
+        PREAMBLE
+        + f'bh_source_constants "{_generate(first, lib_env)}"\n'
+        + f'bh_source_constants "{_generate(second, lib_env)}"\n'
+        + 'echo "${A_X} ${B_Y}"\n',
+        lib_env,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "1 2"
+
+
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+@pytest.mark.parametrize("preamble", [PREAMBLE, LAX_PREAMBLE])
+def test_files_from_two_projects_exit(
+    make_project: Callable[..., Path],
+    lib_env: dict[str, str],
+    preamble: str,
+) -> None:
+    """A second project's file would change PROJECT_ROOT: the script exits."""
+    one = _generate(make_project(name="one"), lib_env)
+    two = _generate(
+        make_project(
+            "class B:\n    Y = 2\nSHELL_EXPORT = (B,)\n",
+            name="two",
+            rel="src/other.py",
+        ),
+        lib_env,
+    )
+    result = _bash(
+        preamble
+        + f'bh_source_constants "{one}"\nbh_source_constants "{two}"\n'
+        + "echo AFTER\n",
         lib_env,
     )
     assert result.returncode != 0
     assert "AFTER" not in result.stdout
+    assert "PROJECT_ROOT" in result.stderr
 
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-def test_root_same_twice_is_fine_different_exits(
+def test_root_from_script_location(
     make_project: Callable[..., Path], lib_env: dict[str, str]
 ) -> None:
-    """Calling again with the same root is a no-op; another root exits."""
-    one = make_project(name="one")
-    two = make_project(name="two")
-    same = _bash(
-        PREAMBLE
-        + f'bh_project_root "{one}" ""\nbh_project_root "{one}" ""\n'
-        + "echo AFTER\n",
-        lib_env,
+    """A script in src/ loads the file next to it; root is the project."""
+    py_file = make_project()
+    _generate(py_file, lib_env)
+    script = py_file.parent / "run.sh"
+    script.write_text(
+        "#!/usr/bin/env bash\n"
+        + PREAMBLE
+        + 'bh_source_constants "$(dirname "${BASH_SOURCE[0]}")/'
+        + 'project_constants.sh"\n'
+        + 'echo "${PROJECT_ROOT}"\n'
     )
-    assert same.returncode == 0, same.stderr
-    other = _bash(
-        PREAMBLE
-        + f'bh_project_root "{one}" ""\nbh_project_root "{two}" ""\n'
-        + "echo AFTER\n",
-        lib_env,
-    )
-    assert other.returncode != 0
-    assert "AFTER" not in other.stdout
+    result = _run_script(script, lib_env)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == str(py_file.parent.parent.resolve())
 
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-@pytest.mark.parametrize("strict", [True, False])
-def test_wrong_root_exits_with_hint(
-    tmp_path: Path, lib_env: dict[str, str], strict: bool
+@pytest.mark.parametrize("preamble", [PREAMBLE, LAX_PREAMBLE])
+def test_spool_copy_exits_with_hint(
+    tmp_path: Path, lib_env: dict[str, str], preamble: str
 ) -> None:
-    """A dir without src/project_constants.py exits, even without set -e.
+    """sbatch runs a copy from a spool dir: no constants there, so exit.
 
-    Mimics sbatch: the script runs from a spool dir copy, so its parent is
-    no project. The error hints at --root.
+    Exits even without set -e, and names the missing file.
     """
     spool = tmp_path / "spool" / "job1"
     spool.mkdir(parents=True)
-    preamble = PREAMBLE if strict else ". bh_constants.sh\n"
     script = spool / "slurm_script"
     script.write_text(
-        preamble + 'bh_project_root "" "${BASH_SOURCE[0]}"\necho AFTER\n'
+        preamble
+        + 'bh_source_constants "$(dirname "${BASH_SOURCE[0]}")/'
+        + 'project_constants.sh"\necho AFTER\n'
     )
-    result = subprocess.run(
-        ["bash", str(script)],
-        env=lib_env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    result = _run_script(script, lib_env)
     assert result.returncode != 0
     assert "AFTER" not in result.stdout
-    assert "src/project_constants.py" in result.stderr
-    assert "--root" in result.stderr
+    assert "project_constants.py" in result.stderr
+    assert "sbatch" in result.stderr
 
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-# STALE AND MISSING FILES
+# STALE, MISSING AND WRONG FILES
 
 
-@pytest.mark.parametrize("strict", [True, False])
+@pytest.mark.parametrize("preamble", [PREAMBLE, LAX_PREAMBLE])
 def test_stale_constants_exit(
     make_project: Callable[..., Path],
     lib_env: dict[str, str],
-    strict: bool,
+    preamble: str,
 ) -> None:
-    """Editing project_constants.py after generating stops the script."""
-    root = make_project()
-    _generate(root, lib_env)
-    py = root / "src" / "project_constants.py"
-    py.write_text(py.read_text() + "\n# edited\n")
-    preamble = PREAMBLE if strict else ". bh_constants.sh\n"
+    """Editing the .py after generating stops the script."""
+    py_file = make_project()
+    sh_file = _generate(py_file, lib_env)
+    py_file.write_text(py_file.read_text() + "\n# edited\n")
     result = _bash(
-        preamble
-        + f'bh_project_root "{root}" ""\nbh_source_constants\necho AFTER\n',
+        preamble + f'bh_source_constants "{sh_file}"\necho AFTER\n',
         lib_env,
     )
     assert result.returncode != 0
     assert "AFTER" not in result.stdout
     assert "out of date" in result.stderr
-    assert "bh_gen_constants.py --project" in result.stderr
+    assert f"bh_gen_constants.py {py_file}" in result.stderr
 
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 def test_missing_generated_file_exits(
     make_project: Callable[..., Path], lib_env: dict[str, str]
 ) -> None:
-    """No project_constants.sh: exit with the command that generates it."""
-    root = make_project()
+    """A .py without its .sh: exit with the command that generates it."""
+    py_file = make_project()
     result = _bash(
         PREAMBLE
-        + f'bh_project_root "{root}" ""\nbh_source_constants\necho AFTER\n',
+        + f'bh_source_constants "{py_file.with_suffix(".sh")}"\n'
+        + "echo AFTER\n",
         lib_env,
     )
     assert result.returncode != 0
     assert "AFTER" not in result.stdout
-    assert "bh_gen_constants.py --project" in result.stderr
+    assert f"bh_gen_constants.py {py_file}" in result.stderr
 
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -351,11 +406,10 @@ def test_missing_hash_line_exits(
     make_project: Callable[..., Path], lib_env: dict[str, str]
 ) -> None:
     """A hand-written file without the sha256 header is refused."""
-    root = make_project()
-    (root / "src" / "project_constants.sh").write_text("readonly X=1\n")
+    sh_file = make_project().with_suffix(".sh")
+    sh_file.write_text("readonly X=1\n")
     result = _bash(
-        PREAMBLE
-        + f'bh_project_root "{root}" ""\nbh_source_constants\necho AFTER\n',
+        PREAMBLE + f'bh_source_constants "{sh_file}"\necho AFTER\n',
         lib_env,
     )
     assert result.returncode != 0
@@ -364,14 +418,19 @@ def test_missing_hash_line_exits(
 
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-def test_source_constants_without_root_exits(
-    lib_env: dict[str, str],
+@pytest.mark.parametrize("argument", ["", "consts.py"])
+def test_bad_argument_exits(
+    lib_env: dict[str, str], tmp_path: Path, argument: str
 ) -> None:
-    """bh_source_constants before bh_project_root exits with a message."""
-    result = _bash(PREAMBLE + "bh_source_constants\necho AFTER\n", lib_env)
+    """No argument, or one that is not a .sh file, exits with a message."""
+    result = _bash(
+        LAX_PREAMBLE + f'bh_source_constants "{argument}"\necho AFTER\n',
+        lib_env,
+        cwd=tmp_path,
+    )
     assert result.returncode != 0
     assert "AFTER" not in result.stdout
-    assert "bh_project_root" in result.stderr
+    assert ".sh" in result.stderr
 
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
