@@ -1,0 +1,10 @@
+# Tool configuration only: bash-helpers is not an installable Python package.
+# The Python helpers in lib/ are standalone scripts found via $PATH.
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["lib"]
+
+[tool.ruff]
+line-length = 80
+target-version = "py310"
