@@ -212,8 +212,9 @@ clean_exit() {
     # capture the last exit code so we can pass it through.
     local last_exit=$?
 
-    # Only run the exit cleanup if we have exited cleanly, this condition has
-    # been added as the EXIT trap is fireing when it is erroring out
+    # Only move files and log the end if we have exited cleanly, this
+    # condition has been added as the EXIT trap is fireing when it is erroring
+    # out
     if [[ $last_exit -eq 0 ]]; then
 	      # Move any files that need moving
 	      move_files
@@ -224,6 +225,11 @@ clean_exit() {
 	      # calculate the runtime
 	      calc_run_time "$START_SECONDS"
 	      info_msg "*** END ***"
+    else
+	      # A non-zero exit (e.g. an explicit exit 2) does not always go
+	      # through error_exit, so remove the temp files here as well. Safe
+	      # to repeat: rmtemp_files skips files that are already gone
+	      rmtemp_files
     fi
 
     cd "$RUN_DIR"
